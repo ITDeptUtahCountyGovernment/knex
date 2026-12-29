@@ -1,10 +1,10 @@
+# ignore-recompute: title
 apiVersion: backstage.io/v1alpha1
 kind: Component
 metadata:
   name: knex
-  title: knex
-  description: A query builder for PostgreSQL, MySQL and SQLite3, designed to be
-    flexible, portable, and fun to use.
+  title: Knex (County Fork)
+  description: County fork of the open-source knex SQL query builder, with fixes for Oracle (name length, driver options, dropped connections). Published as @itdeptutahcountygovernment/knex and used by about 13 county repos, including the shared database and event-logger packages.
   annotations:
     github.com/project-slug: ITDeptUtahCountyGovernment/knex
     backstage.io/source-location: url:https://github.com/ITDeptUtahCountyGovernment/knex/
@@ -20,7 +20,6 @@ metadata:
     itdept.dev/linting-enforced: "false"
     itdept.dev/ci-tested: "false"
     itdept.dev/rad-workflow-adopted: "false"
-    itdept.dev/REMOVE-THIS-ANNOTATION: "true"
 spec:
   type: library
   owner: group:default/gold-team
@@ -28,6 +27,9 @@ spec:
   dependsOn:
     - resource:default/knex-knex-test
     - resource:default/oracle-db
+  stakeholders:
+    - group:default/info-systems
+    - group:default/county-employees
 ---
 apiVersion: backstage.io/v1alpha1
 kind: Resource
