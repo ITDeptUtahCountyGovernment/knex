@@ -3,7 +3,7 @@
 
 const { expect } = require('chai');
 const sinon = require('sinon');
-const mockFs = require('mock-fs');
+const mockFs = require('../../../util/mock-fs');
 const migrationListResolver = require('../../../../lib/migrations/migrate/migration-list-resolver');
 const {
   FsMigrations,

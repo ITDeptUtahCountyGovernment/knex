@@ -16,6 +16,7 @@ const {
   isSQLite,
   isMssql,
   isMysql,
+  isMariaDB,
   isOracle,
   isPgBased,
 } = require('../../../util/db-helpers');
@@ -31,7 +32,10 @@ const {
   createTestTableTwo,
   createDataType,
 } = require('../../../util/tableCreatorHelper');
-const { assertNumber } = require('../../../util/assertHelper');
+const {
+  assertNumber,
+  assertJsonEquals,
+} = require('../../../util/assertHelper');
 
 describe('Inserts', function () {
   getAllDbs().forEach((db) => {
@@ -160,6 +164,50 @@ describe('Inserts', function () {
               [{ id: '1' }]
             );
           });
+      });
+
+      it('returns rows for mariadb via .returning() on insert/update/delete', async function () {
+        if (!isMariaDB(knex)) {
+          return this.skip();
+        }
+
+        // UPDATE ... RETURNING is only supported on MariaDB >= 13.0; insert and
+        // delete returning are supported on the versions used in CI (11.4).
+        const version = parseFloat(knex.client.version);
+        const supportsUpdateReturning = !version || version >= 13;
+
+        const inserted = await knex('accounts')
+          .insert({
+            first_name: 'Returning',
+            last_name: 'Test',
+            email: 'mariadb-returning@example.com',
+            logins: 1,
+            about: 'returning support',
+            created_at: TEST_TIMESTAMP,
+            updated_at: TEST_TIMESTAMP,
+          })
+          .returning(['id', 'email']);
+
+        expect(inserted).to.have.lengthOf(1);
+        expect(inserted[0].email).to.equal('mariadb-returning@example.com');
+        expect(inserted[0].id).to.exist;
+        const insertedId = inserted[0].id;
+
+        if (supportsUpdateReturning) {
+          const updated = await knex('accounts')
+            .where('id', insertedId)
+            .update({ logins: 2 })
+            .returning(['id', 'logins']);
+          expect(updated).to.eql([{ id: insertedId, logins: 2 }]);
+        }
+
+        const deleted = await knex('accounts')
+          .where('id', insertedId)
+          .del()
+          .returning(['id', 'email']);
+        expect(deleted).to.eql([
+          { id: insertedId, email: 'mariadb-returning@example.com' },
+        ]);
       });
 
       it('should handle multi inserts', async function () {
@@ -888,9 +936,9 @@ describe('Inserts', function () {
             );
             tester(
               'sqlite3',
-              'insert into `test_default_table` default values',
+              'insert into `test_default_table` default values returning `id`',
               [],
-              [1]
+              [{ id: 1 }]
             );
             tester(
               'oracledb',
@@ -907,6 +955,20 @@ describe('Inserts', function () {
               'insert into [test_default_table] output inserted.[id] default values',
               [],
               [{ id: 1 }]
+            );
+          });
+      });
+
+      it('#5738 should handle insert with comments', async function () {
+        await knex('test_default_table')
+          .insert({}, 'id')
+          .comment('insert into test_default_table')
+          .testSql(function (tester) {
+            tester(
+              'mysql',
+              '/* insert into test_default_table */ insert into `test_default_table` () values ()',
+              [],
+              [2]
             );
           });
       });
@@ -941,9 +1003,9 @@ describe('Inserts', function () {
             );
             tester(
               'sqlite3',
-              'insert into `test_default_table2` default values',
+              'insert into `test_default_table2` default values returning `id`',
               [],
-              [1]
+              [{ id: 1 }]
             );
             tester(
               'oracledb',
@@ -1982,7 +2044,7 @@ describe('Inserts', function () {
         expect(row3 && row3.name).to.equal('AFTER');
       });
 
-      it('update values on conflit with "where" condition and partial unique index #4590', async function () {
+      it('update values on conflict with "where" condition and partial unique index #4590', async function () {
         if (!isPostgreSQL(knex) && !isSQLite(knex)) {
           return this.skip();
         }
@@ -2097,6 +2159,205 @@ describe('Inserts', function () {
               assertNumber(knex, results[0].logins, 1);
               // cleanup to prevent needs for too much changes to other tests
               return trx('accounts').delete().where('id', results[0].id);
+            });
+        });
+      });
+
+      it('should insert arrays into postgres array columns #5365', async function () {
+        if (!isPostgreSQL(knex)) {
+          return this.skip();
+        }
+
+        await knex.schema.dropTableIfExists('redirect_array');
+        await knex.schema.createTable('redirect_array', (table) => {
+          table.increments();
+          table.string('name');
+          table.specificType('redirect_urls', 'text ARRAY');
+        });
+
+        await knex('redirect_array')
+          .insert(
+            {
+              name: 'knex',
+              redirect_urls: [
+                'https://knexjs.org/',
+                'https://knexjs.org/guide/',
+              ],
+            },
+            'id'
+          )
+          .testSql(function (tester) {
+            tester(
+              'pg',
+              'insert into "redirect_array" ("name", "redirect_urls") values (?, ?) returning "id"',
+              ['knex', ['https://knexjs.org/', 'https://knexjs.org/guide/']],
+              [{ id: 1 }]
+            );
+          });
+      });
+
+      it('insert json object to json column', async function () {
+        if (!isPostgreSQL(knex)) {
+          return this.skip();
+        }
+        const tableName = 'json';
+        const jsonObject = {
+          foo: {
+            bar: 'baz',
+          },
+        };
+
+        await knex.schema.dropTableIfExists(tableName);
+        await knex.schema.createTable(tableName, (table) => {
+          table.increments();
+          table.string('name');
+          table.jsonb('content');
+        });
+
+        await knex(tableName)
+          .insert(
+            {
+              name: 'json_object',
+              content: jsonObject,
+            },
+            'id'
+          )
+          .testSql(function (tester) {
+            tester(
+              'pg',
+              `insert into "${tableName}" ("content", "name") values (?, ?) returning "id"`,
+              [JSON.stringify(jsonObject), 'json_object']
+            );
+          })
+          .then(([insertResult]) =>
+            knex(tableName).where('id', insertResult.id)
+          )
+          .then((result) => {
+            expect(result.length).to.equal(1);
+            assertJsonEquals(result[0].content, jsonObject);
+          });
+      });
+
+      it('insert number array to integer ARRAY column', async function () {
+        if (!isPostgreSQL(knex)) {
+          return this.skip();
+        }
+        const tableName = 'integer_array';
+        const integerArrayContent = [1, 2, 3, 42, -100];
+
+        await knex.schema.dropTableIfExists(tableName);
+        await knex.schema.createTable(tableName, (table) => {
+          table.increments();
+          table.string('name');
+          table.specificType('content', 'integer ARRAY');
+        });
+
+        await knex(tableName)
+          .insert(
+            {
+              name: 'integer_array',
+              content: integerArrayContent,
+            },
+            'id'
+          )
+          .testSql(function (tester) {
+            tester(
+              'pg',
+              `insert into "${tableName}" ("content", "name") values (?, ?) returning "id"`,
+              [integerArrayContent, 'integer_array']
+            );
+          })
+          .then(([insertResult]) =>
+            knex(tableName).where('id', insertResult.id)
+          )
+          .then((result) => {
+            expect(result.length).to.equal(1);
+            assertJsonEquals(result[0].content, integerArrayContent);
+          });
+      });
+
+      describe('text array', () => {
+        const tableName = 'text_array';
+
+        beforeEach(async () => {
+          if (!isPostgreSQL(knex)) {
+            return true;
+          }
+          await knex.schema.dropTableIfExists(tableName);
+          await knex.schema.createTable(tableName, (table) => {
+            table.increments();
+            table.string('name');
+            table.specificType('content', 'text ARRAY');
+          });
+        });
+
+        it('#5365 should insert string array to text ARRAY column', async function () {
+          if (!isPostgreSQL(knex)) {
+            return this.skip();
+          }
+
+          const stringArrayContent = ['SOME TEXT', 'SOME OTHER TEXT'];
+
+          await knex(tableName)
+            .insert(
+              {
+                name: 'array_of_string',
+                content: stringArrayContent,
+              },
+              'id'
+            )
+            .testSql(function (tester) {
+              tester(
+                'pg',
+                `insert into "${tableName}" ("content", "name") values (?, ?) returning "id"`,
+                [stringArrayContent, 'array_of_string'],
+                [{ id: 1 }]
+              );
+            })
+            .then(([insertResult]) =>
+              knex(tableName).where('id', insertResult.id)
+            )
+            .then((result) => {
+              expect(result.length).to.equal(1);
+              expect(result[0].content).to.deep.equal(stringArrayContent);
+            });
+        });
+
+        it(`#5430 should insert data to text array column if it's an array of object`, async function () {
+          if (!isPostgreSQL(knex)) {
+            return this.skip();
+          }
+
+          const arrayOfObject = [
+            {
+              foo: {
+                bar: 'baz',
+              },
+            },
+          ];
+
+          await knex(tableName)
+            .insert(
+              {
+                name: 'array_of_object',
+                content: arrayOfObject,
+              },
+              'id'
+            )
+            .testSql(function (tester) {
+              tester(
+                'pg',
+                `insert into "${tableName}" ("content", "name") values (?, ?) returning "id"`,
+                [arrayOfObject, 'array_of_object'],
+                [{ id: 1 }]
+              );
+            })
+            .then(([insertResult]) =>
+              knex(tableName).where('id', insertResult.id)
+            )
+            .then((result) => {
+              expect(result.length).to.equal(1);
+              assertJsonEquals(result[0].content, arrayOfObject);
             });
         });
       });

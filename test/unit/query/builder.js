@@ -2,6 +2,7 @@
 'use strict';
 
 const { expect } = require('chai');
+const MariaDB_Client = require('../../../lib/dialects/mariadb');
 const MySQL_Client = require('../../../lib/dialects/mysql');
 const PG_Client = require('../../../lib/dialects/postgres');
 const Redshift_Client = require('../../../lib/dialects/redshift');
@@ -135,6 +136,19 @@ function testquery(chain, valuesToCheck, selectedClients) {
     const sqlString = newChain.toQuery();
     const checkValue = valuesToCheck[key];
     expect(checkValue).to.equal(sqlString);
+  });
+}
+
+function testFailure(chain, error, selectedClients) {
+  // array of strings - keys to "clients"
+  selectedClients = selectedClients || Object.keys(clients);
+
+  selectedClients.forEach((key) => {
+    const newChain = chain.clone();
+    newChain.client = clients[key];
+    expect(function newChain_toSQL() {
+      newChain.toSQL();
+    }).to.throw(error);
   });
 }
 
@@ -879,6 +893,10 @@ describe('QueryBuilder', () => {
         sql: 'select * from [users] where [name] collate SQL_Latin1_General_CP1_CI_AS like ?',
         bindings: ['luk%'],
       },
+      sqlite3: {
+        sql: 'select * from `users` where `name` like ?',
+        bindings: ['luk%'],
+      },
     });
   });
 
@@ -901,6 +919,10 @@ describe('QueryBuilder', () => {
         },
         mssql: {
           sql: 'select * from [users] where [name] collate SQL_Latin1_General_CP1_CS_AS like ? and [name] collate SQL_Latin1_General_CP1_CS_AS like ? or [name] collate SQL_Latin1_General_CP1_CS_AS like ?',
+          bindings: ['luk1%', 'luk2%', 'luk3%'],
+        },
+        sqlite3: {
+          sql: 'select * from `users` where `name` like ? and `name` like ? or `name` like ?',
           bindings: ['luk1%', 'luk2%', 'luk3%'],
         },
       }
@@ -926,6 +948,10 @@ describe('QueryBuilder', () => {
         },
         mssql: {
           sql: 'select * from [users] where [name] collate SQL_Latin1_General_CP1_CI_AS like ? and [name] collate SQL_Latin1_General_CP1_CI_AS like ? or [name] collate SQL_Latin1_General_CP1_CI_AS like ?',
+          bindings: ['luk1%', 'luk2%', 'luk3%'],
+        },
+        sqlite3: {
+          sql: 'select * from `users` where `name` like ? and `name` like ? or `name` like ?',
           bindings: ['luk1%', 'luk2%', 'luk3%'],
         },
       }
@@ -1499,6 +1525,31 @@ describe('QueryBuilder', () => {
     });
   });
 
+  it('where ins with Buffer values', () => {
+    const buf1 = Buffer.from('a1b2c3d4', 'hex');
+    const buf2 = Buffer.from('e5f6a7b8', 'hex');
+    const buf3 = Buffer.from('c9d0e1f2', 'hex');
+
+    testsql(qb().select('*').from('users').whereIn('id', [buf1, buf2, buf3]), {
+      mysql: {
+        sql: 'select * from `users` where `id` in (?, ?, ?)',
+        bindings: [buf1, buf2, buf3],
+      },
+      mssql: {
+        sql: 'select * from [users] where [id] in (?, ?, ?)',
+        bindings: [buf1, buf2, buf3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" in (?, ?, ?)',
+        bindings: [buf1, buf2, buf3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" in (?, ?, ?)',
+        bindings: [buf1, buf2, buf3],
+      },
+    });
+  });
+
   it('multi column where ins', () => {
     testsql(
       qb()
@@ -1536,6 +1587,35 @@ describe('QueryBuilder', () => {
         sqlite3: {
           sql: 'select * from `users` where (`a`, `b`) in ( values (?, ?), (?, ?), (?, ?))',
           bindings: [1, 2, 3, 4, 5, 6],
+        },
+      }
+    );
+  });
+
+  it('correctly orders value placeholders for .whereIn(knex.raw())', () => {
+    testsql(
+      qb()
+        .select('*')
+        .from('users')
+        // COALESCE() is used here simply to generate a valid left-hand-side
+        // to the expression lhs IN rhs that can take a value parameter
+        .whereIn(raw('COALESCE(??, ?)', ['id', 9]), [1, 2, 3]),
+      {
+        mysql: {
+          sql: 'select * from `users` where COALESCE(`id`, ?) in (?, ?, ?)',
+          bindings: [9, 1, 2, 3],
+        },
+        mssql: {
+          sql: 'select * from [users] where COALESCE([id], ?) in (?, ?, ?)',
+          bindings: [9, 1, 2, 3],
+        },
+        pg: {
+          sql: 'select * from "users" where COALESCE("id", ?) in (?, ?, ?)',
+          bindings: [9, 1, 2, 3],
+        },
+        'pg-redshift': {
+          sql: 'select * from "users" where COALESCE("id", ?) in (?, ?, ?)',
+          bindings: [9, 1, 2, 3],
         },
       }
     );
@@ -2740,6 +2820,266 @@ describe('QueryBuilder', () => {
     });
   });
 
+  it('excepts', () => {
+    const chain = qb()
+      .select('*')
+      .from('users')
+      .where('id', '=', 1)
+      .except(function () {
+        this.select('*').from('users').where('id', '=', 2);
+      });
+
+    testsql(chain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ?',
+        bindings: [1, 2],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2],
+      },
+      oracledb: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2],
+      },
+      sqlite3: {
+        sql: 'select * from `users` where `id` = ? except select * from `users` where `id` = ?',
+        bindings: [1, 2],
+      },
+    });
+
+    const multipleArgumentsChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except(
+        function () {
+          this.select('*').from('users').where({ id: 2 });
+        },
+        function () {
+          this.select('*').from('users').where({ id: 3 });
+        }
+      );
+    testsql(multipleArgumentsChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ? except select * from [users] where [id] = ?',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      oracledb: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      sqlite3: {
+        sql: 'select * from `users` where `id` = ? except select * from `users` where `id` = ? except select * from `users` where `id` = ?',
+        bindings: [1, 2, 3],
+      },
+    });
+
+    const arrayChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except([
+        function () {
+          this.select('*').from('users').where({ id: 2 });
+        },
+        function () {
+          this.select('*').from('users').where({ id: 3 });
+        },
+      ]);
+    testsql(arrayChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ? except select * from [users] where [id] = ?',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      oracledb: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      sqlite3: {
+        sql: 'select * from `users` where `id` = ? except select * from `users` where `id` = ? except select * from `users` where `id` = ?',
+        bindings: [1, 2, 3],
+      },
+    });
+  });
+
+  it('wraps excepts', () => {
+    const wrappedChain = qb()
+      .select('*')
+      .from('users')
+      .where('id', 'in', function () {
+        this.table('users')
+          .max('id')
+          .except(function () {
+            this.table('users').min('id');
+          }, true);
+      });
+    testsql(wrappedChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] in (select max([id]) from [users] except (select min([id]) from [users]))',
+        bindings: [],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" in ((select max("id") from "users") except (select min("id") from "users"))',
+        bindings: [],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" in ((select max("id") from "users") except (select min("id") from "users"))',
+        bindings: [],
+      },
+    });
+
+    // worthwhile since we're playing games with the 'wrap' specification with arguments
+    const multipleArgumentsWrappedChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except(
+        function () {
+          this.select('*').from('users').where({ id: 2 });
+        },
+        function () {
+          this.select('*').from('users').where({ id: 3 });
+        },
+        true
+      );
+    testsql(multipleArgumentsWrappedChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except (select * from [users] where [id] = ?) except (select * from [users] where [id] = ?)',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: '(select * from "users" where "id" = ?) except (select * from "users" where "id" = ?) except (select * from "users" where "id" = ?)',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: '(select * from "users" where "id" = ?) except (select * from "users" where "id" = ?) except (select * from "users" where "id" = ?)',
+        bindings: [1, 2, 3],
+      },
+    });
+
+    const arrayWrappedChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except(
+        [
+          function () {
+            this.select('*').from('users').where({ id: 2 });
+          },
+          function () {
+            this.select('*').from('users').where({ id: 3 });
+          },
+        ],
+        true
+      );
+    testsql(arrayWrappedChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except (select * from [users] where [id] = ?) except (select * from [users] where [id] = ?)',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: '(select * from "users" where "id" = ?) except (select * from "users" where "id" = ?) except (select * from "users" where "id" = ?)',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: '(select * from "users" where "id" = ?) except (select * from "users" where "id" = ?) except (select * from "users" where "id" = ?)',
+        bindings: [1, 2, 3],
+      },
+    });
+  });
+
+  it('multiple excepts', () => {
+    const chain = qb()
+      .select('*')
+      .from('users')
+      .where('id', '=', 1)
+      .except(qb().select('*').from('users').where('id', '=', 2))
+      .except(function () {
+        this.select('*').from('users').where('id', '=', 3);
+      });
+    testsql(chain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ? except select * from [users] where [id] = ?',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from "users" where "id" = ?',
+        bindings: [1, 2, 3],
+      },
+    });
+
+    const arrayChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except([
+        qb().select('*').from('users').where({ id: 2 }),
+        raw('select * from users where id = ?', [3]),
+      ]);
+    testsql(arrayChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+    });
+
+    const multipleArgumentsChain = qb()
+      .select('*')
+      .from('users')
+      .where({ id: 1 })
+      .except(
+        qb().select('*').from('users').where({ id: 2 }),
+        raw('select * from users where id = ?', [3])
+      );
+    testsql(multipleArgumentsChain, {
+      mssql: {
+        sql: 'select * from [users] where [id] = ? except select * from [users] where [id] = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+      pg: {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" where "id" = ? except select * from "users" where "id" = ? except select * from users where id = ?',
+        bindings: [1, 2, 3],
+      },
+    });
+  });
+
   it('sub select where ins', () => {
     testsql(
       qb()
@@ -2978,22 +3318,22 @@ describe('QueryBuilder', () => {
       qb()
         .select('*')
         .from('users')
-        .orderBy(['email', { column: 'age', order: 'desc' }]),
+        .orderBy(['email', { column: 'age', order: 'desc' }, 3]),
       {
         mysql: {
-          sql: 'select * from `users` order by `email` asc, `age` desc',
+          sql: 'select * from `users` order by `email` asc, `age` desc, 3 asc',
           bindings: [],
         },
         mssql: {
-          sql: 'select * from [users] order by [email] asc, [age] desc',
+          sql: 'select * from [users] order by [email] asc, [age] desc, 3 asc',
           bindings: [],
         },
         pg: {
-          sql: 'select * from "users" order by "email" asc, "age" desc',
+          sql: 'select * from "users" order by "email" asc, "age" desc, 3 asc',
           bindings: [],
         },
         'pg-redshift': {
-          sql: 'select * from "users" order by "email" asc, "age" desc',
+          sql: 'select * from "users" order by "email" asc, "age" desc, 3 asc',
           bindings: [],
         },
       }
@@ -3193,6 +3533,27 @@ describe('QueryBuilder', () => {
         },
       }
     );
+  });
+
+  it('multiple numeric order bys, with and without arrays', () => {
+    testsql(qb().select('*').from('users').orderBy([2, 4]).orderBy(7), {
+      mysql: {
+        sql: 'select * from `users` order by 2 asc, 4 asc, 7 asc',
+        bindings: [],
+      },
+      mssql: {
+        sql: 'select * from [users] order by 2 asc, 4 asc, 7 asc',
+        bindings: [],
+      },
+      pg: {
+        sql: 'select * from "users" order by 2 asc, 4 asc, 7 asc',
+        bindings: [],
+      },
+      'pg-redshift': {
+        sql: 'select * from "users" order by 2 asc, 4 asc, 7 asc',
+        bindings: [],
+      },
+    });
   });
 
   it('havings', () => {
@@ -5730,7 +6091,41 @@ describe('QueryBuilder', () => {
         bindings: [],
       },
       sqlite3: {
-        sql: 'insert into `users` default values',
+        sql: 'insert into `users` default values returning `id`',
+        bindings: [],
+      },
+      pg: {
+        sql: 'insert into "users" default values returning "id"',
+        bindings: [],
+      },
+      'pg-redshift': {
+        sql: 'insert into "users" default values',
+        bindings: [],
+      },
+      mssql: {
+        sql: 'insert into [users] output inserted.[id] default values',
+        bindings: [],
+      },
+      oracledb: {
+        sql: 'insert into "users" ("id") values (default) returning "id" into ?',
+        bindings: (bindings) => {
+          expect(bindings.length).to.equal(1);
+          expect(bindings[0].toString()).to.equal(
+            '[object ReturningHelper:id]'
+          );
+        },
+      },
+    });
+  });
+
+  it('insert with empty object and returning', () => {
+    testsql(qb().into('users').insert({}, 'id'), {
+      mysql: {
+        sql: 'insert into `users` () values ()',
+        bindings: [],
+      },
+      sqlite3: {
+        sql: 'insert into `users` default values returning `id`',
         bindings: [],
       },
       pg: {
@@ -5794,6 +6189,40 @@ describe('QueryBuilder', () => {
         pg: {
           sql: 'update only "users" set "email" = ?, "name" = ? where "id" = ?',
           bindings: ['foo', 'bar', 1],
+        },
+      }
+    );
+  });
+
+  it('update from table', () => {
+    testsql(
+      qb()
+        .update({ email: 'foo', name: 'bar' })
+        .table('users')
+        .updateFrom('others')
+        .where('id', '=', 1),
+      {
+        pg: {
+          sql: 'update "users" set "email" = ?, "name" = ? from "others" where "id" = ?',
+          bindings: ['foo', 'bar', 1],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when updating with a subquery updateFrom in pg (#6277)', () => {
+    testsql(
+      qb()
+        .update({ flagged: true })
+        .table('orders')
+        .updateFrom(
+          qb().from('accounts').where('tier', 'gold').as('gold_accounts')
+        )
+        .where('orders.status', 'unpaid'),
+      {
+        pg: {
+          sql: 'update "orders" set "flagged" = ? from (select * from "accounts" where "tier" = ?) as "gold_accounts" where "orders"."status" = ?',
+          bindings: [true, 'gold', 'unpaid'],
         },
       }
     );
@@ -6403,6 +6832,32 @@ describe('QueryBuilder', () => {
     }).to.throw('onConflict().merge().where() is not supported for mysql');
   });
 
+  it('insert multiple rows - merge with where clause', () => {
+    testsql(
+      qb()
+        .from('users')
+        .insert([
+          { email: 'foo', name: 'taylor' },
+          { email: 'bar', name: 'scooby' },
+        ])
+        .onConflict('email')
+        .merge()
+        .where('email', 'foo2'),
+      {
+        sqlite3: {
+          sql:
+            'insert into `users` (`email`, `name`) select ? as `email`, ? as `name` union all select ? as `email`, ? as `name` where true ' +
+            'on conflict (`email`) do update set `email` = excluded.`email`, `name` = excluded.`name` where `email` = ?',
+          bindings: ['foo', 'taylor', 'bar', 'scooby', 'foo2'],
+        },
+        pg: {
+          sql: 'insert into "users" ("email", "name") values (?, ?), (?, ?) on conflict ("email") do update set "email" = excluded."email", "name" = excluded."name" where "email" = ?',
+          bindings: ['foo', 'taylor', 'bar', 'scooby', 'foo2'],
+        },
+      }
+    );
+  });
+
   it('Calling decrement and then increment will overwrite the previous value', () => {
     testsql(
       qb()
@@ -6624,6 +7079,61 @@ describe('QueryBuilder', () => {
     });
   });
 
+  describe('invalid statement / clause combinations throw', () => {
+    const _where = [
+      { name: 'where', msg: 'where', fn: (qb) => qb.where('id', '>', 0) },
+      // ensure the same behavior for where variants
+      { name: 'whereIn', msg: 'where', fn: (qb) => qb.whereIn('id', [0]) },
+    ];
+    const _having = [
+      { name: 'having', msg: 'having', fn: (qb) => qb.having('id', '>', 0) },
+      // ensure the same behavior for having variants
+      { name: 'havingIn', msg: 'having', fn: (qb) => qb.havingIn('id', [0]) },
+    ];
+    const _limit = [
+      { name: 'limit', msg: 'limit', fn: (qb) => qb.limit(1) },
+      // FUTURE: plausibly we should also throw on limit without offset, but that
+      // doesn't directly address any open issues and may be a surprising breakage
+      // for users / doesn't prevent data loss
+    ];
+
+    const nonMysqlClients = Object.keys(clients).filter((c) => c !== 'mysql');
+
+    const statements = [
+      { name: 'delete', fn: (qb) => qb.del(), invalid: [_having] },
+      {
+        name: 'truncate',
+        fn: (qb) => qb.truncate(),
+        invalid: [_where, _having, _limit],
+      },
+    ];
+
+    for (const stmt of statements) {
+      for (const clause of stmt.invalid.flat()) {
+        it(`${clause.name} method with ${stmt.name} throws`, async () => {
+          const query = stmt.fn(clause.fn(qb().from('users')));
+          testFailure(
+            query,
+            new RegExp(`Aborted.*${clause.msg}.*${stmt.name}`)
+          );
+        });
+      }
+    }
+
+    // MySQL supports LIMIT on single-table DELETE, so limit+delete should
+    // only throw for non-MySQL dialects.
+    for (const clause of _limit) {
+      it(`${clause.name} method with delete throws for non-MySQL dialects`, async () => {
+        const query = clause.fn(qb().from('users')).del();
+        testFailure(
+          query,
+          new RegExp(`Aborted.*${clause.msg}.*delete`),
+          nonMysqlClients
+        );
+      });
+    }
+  });
+
   it('delete method', () => {
     testsql(qb().from('users').where('email', '=', 'foo').delete(), {
       mysql: {
@@ -6641,6 +7151,15 @@ describe('QueryBuilder', () => {
       'pg-redshift': {
         sql: 'delete from "users" where "email" = ?',
         bindings: ['foo'],
+      },
+    });
+  });
+
+  it('delete with limit in MySQL', () => {
+    testsql(qb().from('users').where('email', '=', 'foo').del().limit(1), {
+      mysql: {
+        sql: 'delete from `users` where `email` = ? limit ?',
+        bindings: ['foo', 1],
       },
     });
   });
@@ -6870,6 +7389,23 @@ describe('QueryBuilder', () => {
         },
         oracledb: {
           sql: 'select * from "foo" where "bar" = ? for update',
+          bindings: ['baz'],
+        },
+      }
+    );
+  });
+
+  it('lock only some tables for update with explicit schema (#5053)', () => {
+    testsql(
+      qb()
+        .withSchema('public')
+        .select('*')
+        .from('foo')
+        .where('bar', '=', 'baz')
+        .forUpdate('lo', 'rem'),
+      {
+        pg: {
+          sql: 'select * from "public"."foo" where "bar" = ? for update of "lo", "rem"',
           bindings: ['baz'],
         },
       }
@@ -7707,13 +8243,13 @@ describe('QueryBuilder', () => {
         .denseRank('test_alias', ['email', 'name']),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7764,13 +8300,13 @@ describe('QueryBuilder', () => {
         .denseRank('test_alias', ['email'], ['address', 'phone']),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7784,13 +8320,13 @@ describe('QueryBuilder', () => {
         .denseRank('test_alias', 'email', 'address'),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7828,13 +8364,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7850,13 +8386,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7875,13 +8411,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -7896,13 +8432,13 @@ describe('QueryBuilder', () => {
         .denseRank('second_alias', 'address'),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (order by [email]) as first_alias, dense_rank() over (order by [address]) as second_alias from [accounts]',
+          sql: 'select *, dense_rank() over (order by [email]) as [first_alias], dense_rank() over (order by [address]) as [second_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (order by "email") as first_alias, dense_rank() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, dense_rank() over (order by "email") as "first_alias", dense_rank() over (order by "address") as "second_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (order by "email") as first_alias, dense_rank() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, dense_rank() over (order by "email") as "first_alias", dense_rank() over (order by "address") as "second_alias" from "accounts"',
         },
       }
     );
@@ -7936,13 +8472,13 @@ describe('QueryBuilder', () => {
         .denseRank('test_alias', raw('partition by address order by email')),
       {
         mssql: {
-          sql: 'select *, dense_rank() over (partition by address order by email) as test_alias from [accounts]',
+          sql: 'select *, dense_rank() over (partition by address order by email) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, dense_rank() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by address order by email) as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, dense_rank() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, dense_rank() over (partition by address order by email) as "test_alias" from "accounts"',
         },
       }
     );
@@ -7967,13 +8503,13 @@ describe('QueryBuilder', () => {
       qb().select('*').from('accounts').rank('test_alias', ['email', 'name']),
       {
         mssql: {
-          sql: 'select *, rank() over (order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8021,13 +8557,13 @@ describe('QueryBuilder', () => {
         .rank('test_alias', ['email'], ['address', 'phone']),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by [address], [phone] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by [address], [phone] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8038,13 +8574,13 @@ describe('QueryBuilder', () => {
       qb().select('*').from('accounts').rank('test_alias', 'email', 'address'),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8082,13 +8618,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8104,13 +8640,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8129,13 +8665,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8150,13 +8686,13 @@ describe('QueryBuilder', () => {
         .rank('second_alias', 'address'),
       {
         mssql: {
-          sql: 'select *, rank() over (order by [email]) as first_alias, rank() over (order by [address]) as second_alias from [accounts]',
+          sql: 'select *, rank() over (order by [email]) as [first_alias], rank() over (order by [address]) as [second_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (order by "email") as first_alias, rank() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, rank() over (order by "email") as "first_alias", rank() over (order by "address") as "second_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (order by "email") as first_alias, rank() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, rank() over (order by "email") as "first_alias", rank() over (order by "address") as "second_alias" from "accounts"',
         },
       }
     );
@@ -8190,13 +8726,13 @@ describe('QueryBuilder', () => {
         .rank('test_alias', raw('partition by address order by email')),
       {
         mssql: {
-          sql: 'select *, rank() over (partition by address order by email) as test_alias from [accounts]',
+          sql: 'select *, rank() over (partition by address order by email) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, rank() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by address order by email) as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, rank() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, rank() over (partition by address order by email) as "test_alias" from "accounts"',
         },
       }
     );
@@ -8224,13 +8760,13 @@ describe('QueryBuilder', () => {
         .rowNumber('test_alias', ['email', 'name']),
       {
         mssql: {
-          sql: 'select *, row_number() over (order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8304,13 +8840,13 @@ describe('QueryBuilder', () => {
         .rowNumber('test_alias', ['email'], ['address', 'phone']),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by [address], [phone] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by [address], [phone] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8324,13 +8860,13 @@ describe('QueryBuilder', () => {
         .rowNumber('test_alias', 'email', 'address'),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8368,13 +8904,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by [address] order by [email]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by [address] order by [email]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by "address" order by "email") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address" order by "email") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8390,13 +8926,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8415,13 +8951,13 @@ describe('QueryBuilder', () => {
         }),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by [address], [phone] order by [email], [name]) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by [address], [phone] order by [email], [name]) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by "address", "phone" order by "email", "name") as "test_alias" from "accounts"',
         },
       }
     );
@@ -8436,13 +8972,13 @@ describe('QueryBuilder', () => {
         .rowNumber('second_alias', 'address'),
       {
         mssql: {
-          sql: 'select *, row_number() over (order by [email]) as first_alias, row_number() over (order by [address]) as second_alias from [accounts]',
+          sql: 'select *, row_number() over (order by [email]) as [first_alias], row_number() over (order by [address]) as [second_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (order by "email") as first_alias, row_number() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, row_number() over (order by "email") as "first_alias", row_number() over (order by "address") as "second_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (order by "email") as first_alias, row_number() over (order by "address") as second_alias from "accounts"',
+          sql: 'select *, row_number() over (order by "email") as "first_alias", row_number() over (order by "address") as "second_alias" from "accounts"',
         },
       }
     );
@@ -8476,13 +9012,13 @@ describe('QueryBuilder', () => {
         .rowNumber('test_alias', raw('partition by address order by email')),
       {
         mssql: {
-          sql: 'select *, row_number() over (partition by address order by email) as test_alias from [accounts]',
+          sql: 'select *, row_number() over (partition by address order by email) as [test_alias] from [accounts]',
         },
         pg: {
-          sql: 'select *, row_number() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by address order by email) as "test_alias" from "accounts"',
         },
         oracledb: {
-          sql: 'select *, row_number() over (partition by address order by email) as test_alias from "accounts"',
+          sql: 'select *, row_number() over (partition by address order by email) as "test_alias" from "accounts"',
         },
       }
     );
@@ -9180,6 +9716,185 @@ describe('QueryBuilder', () => {
     );
   });
 
+  it('#1982 - should allow query comments in querybuilder', () => {
+    testsql(
+      qb()
+        .from('testtable')
+        .comment('Added comment 1')
+        .comment('Added comment 2'),
+      {
+        mysql: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ select * from `testtable`',
+          bindings: [],
+        },
+        oracledb: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ select * from "testtable"',
+          bindings: [],
+        },
+        mssql: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ select * from [testtable]',
+          bindings: [],
+        },
+        pg: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ select * from "testtable"',
+          bindings: [],
+        },
+        'pg-redshift': {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ select * from "testtable"',
+          bindings: [],
+        },
+      }
+    );
+  });
+
+  it('#5738 - should allow query comments in querybuilder for insert statement', () => {
+    testsql(
+      qb()
+        .into('users')
+        .insert({ email: 'foo' })
+        .comment('Added comment 1')
+        .comment('Added comment 2'),
+
+      {
+        mysql: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ insert into `users` (`email`) values (?)',
+          bindings: ['foo'],
+        },
+      }
+    );
+  });
+
+  it('#5738 - should allow query comments in querybuilder for update statement', () => {
+    testsql(
+      qb()
+        .from('users')
+        .update({ email: 'foo' })
+        .comment('Added comment 1')
+        .comment('Added comment 2'),
+      {
+        mysql: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ update `users` set `email` = ?',
+          bindings: ['foo'],
+        },
+      }
+    );
+  });
+
+  it('#5738 - should allow query comments in querybuilder for delete statement', () => {
+    testsql(
+      qb()
+        .from('users')
+        .delete()
+        .comment('Added comment 1')
+        .comment('Added comment 2'),
+      {
+        mysql: {
+          sql: '/* Added comment 1 */ /* Added comment 2 */ delete from `users`',
+          bindings: [],
+        },
+      }
+    );
+  });
+
+  it('#1982 (2) - should throw error on non string', () => {
+    try {
+      testsql(qb().from('testtable').comment({ prop: 'val' }), {
+        mysql: {
+          sql: '',
+          bindings: [],
+        },
+        oracledb: {
+          sql: '',
+          bindings: [],
+        },
+        mssql: {
+          sql: '',
+          bindings: [],
+        },
+        pg: {
+          sql: '',
+          bindings: [],
+        },
+        'pg-redshift': {
+          sql: '',
+          bindings: [],
+        },
+      });
+      expect(true).to.equal(
+        false,
+        'Expected to throw error in compilation about non-string'
+      );
+    } catch (error) {
+      expect(error.message).to.contain('Comment must be a string');
+    }
+  });
+
+  it('#1982 (3) - should throw error when there is subcomments', () => {
+    try {
+      testsql(qb().from('testtable').comment('/* Hello world'), {
+        mysql: {
+          sql: '',
+          bindings: [],
+        },
+        oracledb: {
+          sql: '',
+          bindings: [],
+        },
+        mssql: {
+          sql: '',
+          bindings: [],
+        },
+        pg: {
+          sql: '',
+          bindings: [],
+        },
+        'pg-redshift': {
+          sql: '',
+          bindings: [],
+        },
+      });
+      expect(true).to.equal(
+        false,
+        'Expected to throw error in compilation about non-string'
+      );
+    } catch (error) {
+      expect(error.message).to.contain('Cannot include /*, */, ? in comment');
+    }
+  });
+
+  it('#1982 (4) - should throw error when there is question mark', () => {
+    try {
+      testsql(qb().from('testtable').comment('?'), {
+        mysql: {
+          sql: '',
+          bindings: [],
+        },
+        oracledb: {
+          sql: '',
+          bindings: [],
+        },
+        mssql: {
+          sql: '',
+          bindings: [],
+        },
+        pg: {
+          sql: '',
+          bindings: [],
+        },
+        'pg-redshift': {
+          sql: '',
+          bindings: [],
+        },
+      });
+      expect(true).to.equal(
+        false,
+        'Expected to throw error in compilation about non-string'
+      );
+    } catch (error) {
+      expect(error.message).to.contain('Cannot include /*, */, ? in comment');
+    }
+  });
+
   it('#4199 - allows hint comments in subqueries', () => {
     testsql(
       qb()
@@ -9304,18 +10019,27 @@ describe('QueryBuilder', () => {
           .from('accounts')
           .where({ Login: ['1', '2', '3', void 0] }),
         undefinedColumns: ['Login'],
+        clientError: {
+          mysql: 'The values in where clause must not be object or array.',
+        },
       },
       {
         builder: qb()
           .from('accounts')
           .where({ Login: { Test: '123', Value: void 0 } }),
         undefinedColumns: ['Login'],
+        clientError: {
+          mysql: 'The values in where clause must not be object or array.',
+        },
       },
       {
         builder: qb()
           .from('accounts')
           .where({ Login: ['1', ['2', [void 0]]] }),
         undefinedColumns: ['Login'],
+        clientError: {
+          mysql: 'The values in where clause must not be object or array.',
+        },
       },
       {
         builder: qb()
@@ -9329,10 +10053,6 @@ describe('QueryBuilder', () => {
       try {
         //Must be present, but makes no difference since it throws.
         testsql(builder, {
-          mysql: {
-            sql: '',
-            bindings: [],
-          },
           oracledb: {
             sql: '',
             bindings: [],
@@ -9350,16 +10070,35 @@ describe('QueryBuilder', () => {
             bindings: [],
           },
         });
-        expect(true).to.equal(
-          false,
-          'Expected to throw error in compilation about undefined bindings.'
-        );
+        throw new Error('Should not reach this point');
       } catch (error) {
         expect(error.message).to.contain(
           'Undefined binding(s) detected when compiling ' +
             builder._method.toUpperCase() +
             `. Undefined column(s): [${undefinedColumns.join(', ')}] query:`
         ); //This test is not for asserting correct queries
+      }
+    });
+    qbuilders.forEach(({ builder, undefinedColumns, clientError }) => {
+      try {
+        //Must be present, but makes no difference since it throws.
+        testsql(builder, {
+          mysql: {
+            sql: '',
+            bindings: [],
+          },
+        });
+        throw new Error('Should not reach this point');
+      } catch (error) {
+        if (clientError && clientError.mysql) {
+          expect(error.message).to.contain(clientError.mysql);
+        } else {
+          expect(error.message).to.contain(
+            'Undefined binding(s) detected when compiling ' +
+              builder._method.toUpperCase() +
+              `. Undefined column(s): [${undefinedColumns.join(', ')}] query:`
+          ); //This test is not for asserting correct queries
+        }
       }
     });
   });
@@ -10110,7 +10849,13 @@ describe('QueryBuilder', () => {
     };
 
     const mysqlClientForWarnings = new MySQL_Client(
-      Object.assign({ client: 'mysql' }, loggerConfigForTestingWarnings)
+      Object.assign(
+        {
+          client: 'mysql',
+          version: '8.0.26',
+        },
+        loggerConfigForTestingWarnings
+      )
     );
 
     expect(() => {
@@ -10127,6 +10872,126 @@ describe('QueryBuilder', () => {
         }
       );
     }).to.throw(Error);
+  });
+
+  const mariaClientForVersion = (version) => {
+    const warnings = [];
+    const client = new MariaDB_Client({
+      client: 'mariadb',
+      version,
+      log: { warn: (message) => warnings.push(message) },
+    });
+    return { client, warnings };
+  };
+
+  it('should warn to user when use `.returning()` on insert in MariaDB < 10.5.0', () => {
+    const { client, warnings } = mariaClientForVersion('10.4.1');
+    testsql(
+      qb().into('users').insert({ email: 'foo' }).returning('id'),
+      {
+        mariadb: {
+          sql: 'insert into `users` (`email`) values (?)',
+          bindings: ['foo'],
+        },
+      },
+      { mariadb: client }
+    );
+    expect(warnings).to.eql([
+      '.returning() is not supported for mariadb versions older than 10.5 and will not have any effect.',
+    ]);
+  });
+
+  it('should compile `.returning()` on insert/delete in MariaDB >= 10.5.0 without warning', () => {
+    {
+      const { client, warnings } = mariaClientForVersion('10.6.3');
+      testsql(
+        qb().into('users').insert({ email: 'foo' }).returning('id'),
+        {
+          mariadb: {
+            sql: 'insert into `users` (`email`) values (?) returning `id`',
+            bindings: ['foo'],
+          },
+        },
+        { mariadb: client }
+      );
+      expect(warnings).to.eql([]);
+    }
+
+    {
+      const { client, warnings } = mariaClientForVersion('10.5.0');
+      testsql(
+        qb().from('users').where('id', 1).del().returning(['id', 'email']),
+        {
+          mariadb: {
+            sql: 'delete from `users` where `id` = ? returning `id`, `email`',
+            bindings: [1],
+          },
+        },
+        { mariadb: client }
+      );
+      expect(warnings).to.eql([]);
+    }
+  });
+
+  it('should compile `.returning()` on single-table update in MariaDB >= 13.0', () => {
+    const { client, warnings } = mariaClientForVersion('13.0.0');
+    testsql(
+      qb()
+        .from('users')
+        .where('id', 1)
+        .update({ email: 'foo' })
+        .returning('id'),
+      {
+        mariadb: {
+          sql: 'update `users` set `email` = ? where `id` = ? returning `id`',
+          bindings: ['foo', 1],
+        },
+      },
+      { mariadb: client }
+    );
+    expect(warnings).to.eql([]);
+  });
+
+  it('should warn and skip `.returning()` on update in MariaDB < 13.0', () => {
+    const { client, warnings } = mariaClientForVersion('12.0.0');
+    testsql(
+      qb()
+        .from('users')
+        .where('id', 1)
+        .update({ email: 'foo' })
+        .returning('id'),
+      {
+        mariadb: {
+          sql: 'update `users` set `email` = ? where `id` = ?',
+          bindings: ['foo', 1],
+        },
+      },
+      { mariadb: client }
+    );
+    expect(warnings).to.eql([
+      '.returning() is not supported for mariadb versions older than 13.0 and will not have any effect.',
+    ]);
+  });
+
+  it('should warn and skip `.returning()` on multi-table update in MariaDB >= 13.0', () => {
+    const { client, warnings } = mariaClientForVersion('13.0.0');
+    testsql(
+      qb()
+        .from('users')
+        .join('accounts', 'users.id', 'accounts.user_id')
+        .update({ 'users.email': 'foo' })
+        .returning('users.id'),
+      {
+        mariadb: {
+          sql: 'update `users` inner join `accounts` on `users`.`id` = `accounts`.`user_id` set `users`.`email` = ?',
+          bindings: ['foo'],
+        },
+      },
+      { mariadb: client }
+    );
+    expect(warnings).to.eql([
+      '.returning() is not supported for multi-table update statements and will not have any effect.',
+    ]);
   });
 
   it('join with subquery using .withSchema', () => {
@@ -10616,6 +11481,183 @@ describe('QueryBuilder', () => {
     });
   });
 
+  it('should produce correct binding order when deleting with a subquery join (#6277)', () => {
+    testsql(
+      qb()
+        .del()
+        .from(raw('tableB'))
+        .innerJoin(
+          qb().from('tableA').where('fieldA', 'valueForFieldA').as('subQuery'),
+          'subQuery.id',
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableA.fieldB', 'valueForFieldB'),
+      {
+        mysql: {
+          sql: 'delete tableB from tableB inner join (select * from `tableA` where `fieldA` = ?) as `subQuery` on `subQuery`.`id` = `tableB`.`relatedId` where `tableA`.`fieldB` = ?',
+          bindings: ['valueForFieldA', 'valueForFieldB'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when deleting with a subquery join in mssql (#6277)', () => {
+    testsql(
+      qb()
+        .del()
+        .from(raw('tableB'))
+        .innerJoin(
+          qb().from('tableA').where('fieldA', 'valueForFieldA').as('subQuery'),
+          'subQuery.id',
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableA.fieldB', 'valueForFieldB'),
+      {
+        mssql: {
+          sql: 'delete tableB from tableB inner join (select * from [tableA] where [fieldA] = ?) as [subQuery] on [subQuery].[id] = [tableB].[relatedId] where [tableA].[fieldB] = ?;select @@rowcount',
+          bindings: ['valueForFieldA', 'valueForFieldB'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when deleting with a subquery join in mssql triggers (#6277)', () => {
+    const triggerOptions = { includeTriggerModifications: true };
+    testsql(
+      qb()
+        .del('*', triggerOptions)
+        .from(raw('tableB'))
+        .innerJoin(
+          qb().from('tableA').where('fieldA', 'valueForFieldA').as('subQuery'),
+          'subQuery.id',
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableA.fieldB', 'valueForFieldB'),
+      {
+        mssql: {
+          sql: 'select top(0) [t].* into #out from tableB as t left join tableB on 0=1;delete tableB output deleted.* into #out from tableB inner join (select * from [tableA] where [fieldA] = ?) as [subQuery] on [subQuery].[id] = [tableB].[relatedId] where [tableA].[fieldB] = ?; select * from #out; drop table #out;',
+          bindings: ['valueForFieldA', 'valueForFieldB'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when deleting with a subquery join in pg (#6277)', () => {
+    testsql(
+      qb()
+        .del()
+        .from(raw('tableB'))
+        .innerJoin(
+          qb().from('tableA').where('fieldA', 'valueForFieldA').as('subQuery'),
+          'subQuery.id',
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableA.fieldB', 'valueForFieldB'),
+      {
+        pg: {
+          sql: 'delete from tableB using (select * from "tableA" where "fieldA" = ?) as "subQuery" where "tableA"."fieldB" = ? and "subQuery"."id" = "tableB"."relatedId"',
+          bindings: ['valueForFieldA', 'valueForFieldB'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when deleting with a raw join condition in pg (#6277)', () => {
+    testsql(
+      qb()
+        .del()
+        .from(raw('tableB'))
+        .innerJoin(
+          qb()
+            .from('tableA')
+            .where('fieldA', 'using_source_value')
+            .as('subQuery'),
+          raw('coalesce(subQuery.id, ?)', ['join_clause_value']),
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableB.status', 'where_value'),
+      {
+        pg: {
+          sql: 'delete from tableB using (select * from "tableA" where "fieldA" = ?) as "subQuery" where "tableB"."status" = ? and coalesce(subQuery.id, ?) = "tableB"."relatedId"',
+          bindings: ['using_source_value', 'where_value', 'join_clause_value'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when deleting with a CTE and raw join condition in pg (#6277)', () => {
+    testsql(
+      qb()
+        .with(
+          'source_cte',
+          qb().from('source').where('source.flag', 'cte_value')
+        )
+        .del()
+        .from(raw('tableB'))
+        .innerJoin(
+          qb()
+            .from('source_cte')
+            .where('fieldA', 'using_source_value')
+            .as('subQuery'),
+          raw('coalesce(subQuery.id, ?)', ['join_clause_value']),
+          '=',
+          'tableB.relatedId'
+        )
+        .where('tableB.status', 'where_value'),
+      {
+        pg: {
+          sql: 'with "source_cte" as (select * from "source" where "source"."flag" = ?) delete from tableB using (select * from "source_cte" where "fieldA" = ?) as "subQuery" where "tableB"."status" = ? and coalesce(subQuery.id, ?) = "tableB"."relatedId"',
+          bindings: [
+            'cte_value',
+            'using_source_value',
+            'where_value',
+            'join_clause_value',
+          ],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when updating with a CTE and a limit in mssql (#6277)', () => {
+    testsql(
+      qb()
+        .with('cte', qb().from('source').where('flag', 'cte_value'))
+        .from('target')
+        .where('target.status', 'where_value')
+        .update({ name: 'set_value' })
+        .limit(5),
+      {
+        mssql: {
+          sql: 'with [cte] as (select * from [source] where [flag] = ?) update top (?) [target] set [name] = ? where [target].[status] = ?;select @@rowcount',
+          bindings: ['cte_value', 5, 'set_value', 'where_value'],
+        },
+      }
+    );
+  });
+
+  it('should produce correct binding order when updating with a CTE and a limit in mssql triggers (#6277)', () => {
+    const triggerOptions = { includeTriggerModifications: true };
+    testsql(
+      qb()
+        .with('cte', qb().from('source').where('flag', 'cte_value'))
+        .from('target')
+        .where('target.status', 'where_value')
+        .update({ name: 'set_value' }, '*', triggerOptions)
+        .limit(5),
+      {
+        mssql: {
+          sql: 'with [cte] as (select * from [source] where [flag] = ?) select top(0) [t].* into #out from [target] as t left join [target] on 0=1;update top (?) [target] set [name] = ? output inserted.* into #out where [target].[status] = ?; select * from #out; drop table #out;',
+          bindings: ['cte_value', 5, 'set_value', 'where_value'],
+        },
+      }
+    );
+  });
+
   describe('json functions', () => {
     describe('json manipulation', () => {
       it('should extract json value', () => {
@@ -11023,31 +12065,32 @@ describe('QueryBuilder', () => {
           qb()
             .select()
             .from('users')
-            .whereJsonPath('address', '$.street.number', '>', 5),
+            .whereJsonPath('address', '$.street.number', '>', 5)
+            .orWhereJsonPath('address', '$.street.number', '<', 8),
           {
             pg: {
-              sql: 'select * from "users" where jsonb_path_query_first("address", ?)::int > ?',
-              bindings: ['$.street.number', 5],
+              sql: 'select * from "users" where jsonb_path_query_first("address", ?)::int > ? or jsonb_path_query_first("address", ?)::int < ?',
+              bindings: ['$.street.number', 5, '$.street.number', 8],
             },
             mysql: {
-              sql: 'select * from `users` where json_extract(`address`, ?) > ?',
-              bindings: ['$.street.number', 5],
+              sql: 'select * from `users` where json_extract(`address`, ?) > ? or json_extract(`address`, ?) < ?',
+              bindings: ['$.street.number', 5, '$.street.number', 8],
             },
             mssql: {
-              sql: 'select * from [users] where JSON_VALUE([address], ?) > ?',
-              bindings: ['$.street.number', 5],
+              sql: 'select * from [users] where JSON_VALUE([address], ?) > ? or JSON_VALUE([address], ?) < ?',
+              bindings: ['$.street.number', 5, '$.street.number', 8],
             },
             oracledb: {
-              sql: 'select * from "users" where json_value("address", \'$.street.number\') > ?',
-              bindings: [5],
+              sql: 'select * from "users" where json_value("address", \'$.street.number\') > ? or json_value("address", \'$.street.number\') < ?',
+              bindings: [5, 8],
             },
             sqlite3: {
-              sql: 'select * from `users` where json_extract(`address`, ?) > ?',
-              bindings: ['$.street.number', 5],
+              sql: 'select * from `users` where json_extract(`address`, ?) > ? or json_extract(`address`, ?) < ?',
+              bindings: ['$.street.number', 5, '$.street.number', 8],
             },
             cockroachdb: {
-              sql: 'select * from "users" where json_extract_path("address", ?, ?)::int > ?',
-              bindings: ['street', 'number', 5],
+              sql: 'select * from "users" where json_extract_path("address", ?, ?)::int > ? or json_extract_path("address", ?, ?)::int < ?',
+              bindings: ['street', 'number', 5, 'street', 'number', 8],
             },
           }
         );
@@ -11058,19 +12101,20 @@ describe('QueryBuilder', () => {
           qb()
             .select()
             .from('users')
-            .whereJsonSupersetOf('address', { test: 'value' }),
+            .whereJsonSupersetOf('address', { test: 'value' })
+            .orWhereJsonSupersetOf('address', { test: 'value2' }),
           {
             pg: {
-              sql: 'select * from "users" where "address" @> ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where "address" @> ? or "address" @> ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             mysql: {
-              sql: 'select * from `users` where json_contains(`address`,?)',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from `users` where json_contains(`address`,?) or json_contains(`address`,?)',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             cockroachdb: {
-              sql: 'select * from "users" where "address" @> ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where "address" @> ? or "address" @> ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
           }
         );
@@ -11078,19 +12122,23 @@ describe('QueryBuilder', () => {
 
       it('where a json column is a superset of value', async function () {
         testsql(
-          qb().select().from('users').whereJsonSupersetOf('address', 'test'),
+          qb()
+            .select()
+            .from('users')
+            .whereJsonSupersetOf('address', 'test')
+            .orWhereJsonSupersetOf('address', 'test2'),
           {
             pg: {
-              sql: 'select * from "users" where "address" @> ?',
-              bindings: ['test'],
+              sql: 'select * from "users" where "address" @> ? or "address" @> ?',
+              bindings: ['test', 'test2'],
             },
             mysql: {
-              sql: 'select * from `users` where json_contains(`address`,?)',
-              bindings: ['test'],
+              sql: 'select * from `users` where json_contains(`address`,?) or json_contains(`address`,?)',
+              bindings: ['test', 'test2'],
             },
             cockroachdb: {
-              sql: 'select * from "users" where "address" @> ?',
-              bindings: ['test'],
+              sql: 'select * from "users" where "address" @> ? or "address" @> ?',
+              bindings: ['test', 'test2'],
             },
           }
         );
@@ -11101,19 +12149,20 @@ describe('QueryBuilder', () => {
           qb()
             .select()
             .from('users')
-            .whereJsonNotSupersetOf('address', { test: 'value' }),
+            .whereJsonNotSupersetOf('address', { test: 'value' })
+            .orWhereJsonNotSupersetOf('address', { test: 'value2' }),
           {
             pg: {
-              sql: 'select * from "users" where not "address" @> ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where not "address" @> ? or not "address" @> ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             mysql: {
-              sql: 'select * from `users` where not json_contains(`address`,?)',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from `users` where not json_contains(`address`,?) or not json_contains(`address`,?)',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             cockroachdb: {
-              sql: 'select * from "users" where not "address" @> ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where not "address" @> ? or not "address" @> ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
           }
         );
@@ -11124,19 +12173,20 @@ describe('QueryBuilder', () => {
           qb()
             .select()
             .from('users')
-            .whereJsonSubsetOf('address', { test: 'value' }),
+            .whereJsonSubsetOf('address', { test: 'value' })
+            .orWhereJsonSubsetOf('address', { test: 'value2' }),
           {
             pg: {
-              sql: 'select * from "users" where "address" <@ ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where "address" <@ ? or "address" <@ ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             mysql: {
-              sql: 'select * from `users` where json_contains(?,`address`)',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from `users` where json_contains(?,`address`) or json_contains(?,`address`)',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             cockroachdb: {
-              sql: 'select * from "users" where "address" <@ ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where "address" <@ ? or "address" <@ ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
           }
         );
@@ -11147,21 +12197,183 @@ describe('QueryBuilder', () => {
           qb()
             .select()
             .from('users')
-            .whereJsonNotSubsetOf('address', { test: 'value' }),
+            .whereJsonNotSubsetOf('address', { test: 'value' })
+            .orWhereJsonNotSubsetOf('address', { test: 'value2' }),
           {
             pg: {
-              sql: 'select * from "users" where not "address" <@ ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where not "address" <@ ? or not "address" <@ ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             mysql: {
-              sql: 'select * from `users` where not json_contains(?,`address`)',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from `users` where not json_contains(?,`address`) or not json_contains(?,`address`)',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
             cockroachdb: {
-              sql: 'select * from "users" where not "address" <@ ?',
-              bindings: ['{"test":"value"}'],
+              sql: 'select * from "users" where not "address" <@ ? or not "address" <@ ?',
+              bindings: ['{"test":"value"}', '{"test":"value2"}'],
             },
           }
+        );
+      });
+    });
+  });
+
+  describe('Upsert', () => {
+    function mysqlQb() {
+      return clients.mysql.queryBuilder();
+    }
+
+    const mysqlClient = {
+      mysql: clients.mysql,
+    };
+
+    const mysqlClientWithNullAsDefault = {
+      mysql: clientsWithNullAsDefault.mysql,
+    };
+
+    describe('toSQL method', () => {
+      it('upsert: one record with one field', () => {
+        testsql(
+          mysqlQb().from('users').upsert({ email: 'foo' }),
+          {
+            mysql: {
+              sql: 'replace into `users` (`email`) values (?)',
+              bindings: ['foo'],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: multiple records with multiple fields', () => {
+        testsql(
+          mysqlQb()
+            .from('users')
+            .upsert([
+              { email: 'foo', name: 'taylor' },
+              { email: 'bar', name: 'dayle' },
+            ]),
+          {
+            mysql: {
+              sql: 'replace into `users` (`email`, `name`) values (?, ?), (?, ?)',
+              bindings: ['foo', 'taylor', 'bar', 'dayle'],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: one record with returning', () => {
+        // check that returning doesn't break anything
+        testsql(
+          mysqlQb()
+            .from('users')
+            .upsert({ email: 'foo', name: 'taylor' }, 'id'),
+          {
+            mysql: {
+              sql: 'replace into `users` (`email`, `name`) values (?, ?)',
+              bindings: ['foo', 'taylor'],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: one record with multiple returnings', () => {
+        // check that returning doesn't break anything
+        testsql(
+          mysqlQb()
+            .from('users')
+            .upsert({ email: 'foo', name: 'taylor' }, ['id', 'name']),
+          {
+            mysql: {
+              sql: 'replace into `users` (`email`, `name`) values (?, ?)',
+              bindings: ['foo', 'taylor'],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: respects raw bindings', () => {
+        testsql(
+          mysqlQb()
+            .from('users')
+            .upsert({ email: raw('CURRENT TIMESTAMP'), name: 'taylor' }),
+          {
+            mysql: {
+              sql: 'replace into `users` (`email`, `name`) values (CURRENT TIMESTAMP, ?)',
+              bindings: ['taylor'],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: empty query', () => {
+        testsql(
+          mysqlQb().from('users').upsert(),
+          {
+            mysql: {
+              sql: '',
+              bindings: [],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: empty array', () => {
+        testsql(
+          mysqlQb().from('users').upsert([]),
+          {
+            mysql: {
+              sql: '',
+              bindings: [],
+            },
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: empty object in an array', () => {
+        testsql(
+          mysqlQb().from('users').upsert([{}]),
+          {
+            mysql: {
+              sql: 'replace into `users` () values ()',
+              bindings: [],
+            },
+          },
+          mysqlClient
+        );
+      });
+    });
+
+    describe('toQuery method', () => {
+      it('upsert: multiple records with missing fields and no nullAsDefault setting', () => {
+        testquery(
+          mysqlQb()
+            .from('users')
+            .upsert([{ email: 'foo' }, { name: 'dayle' }]),
+          {
+            mysql:
+              "replace into `users` (`email`, `name`) values ('foo', DEFAULT), (DEFAULT, 'dayle')",
+          },
+          mysqlClient
+        );
+      });
+
+      it('upsert: multiple records with missing fields and nullAsDefault setting is true', () => {
+        testquery(
+          mysqlQb()
+            .from('users')
+            .upsert([{ name: 'taylor' }, { email: 'bar' }]),
+          {
+            mysql:
+              "replace into `users` (`email`, `name`) values (NULL, 'taylor'), ('bar', NULL)",
+          },
+          mysqlClientWithNullAsDefault
         );
       });
     });
