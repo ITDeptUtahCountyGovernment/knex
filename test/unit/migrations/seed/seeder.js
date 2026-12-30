@@ -3,7 +3,7 @@
 
 const { expect } = require('chai');
 
-const mockFs = require('mock-fs');
+const mockFs = require('../../../util/mock-fs');
 const knex = require('../../../../knex');
 const { normalizePathArray } = require('../../../util/assertHelper');
 
