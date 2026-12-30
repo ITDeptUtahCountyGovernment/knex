@@ -289,9 +289,9 @@ describe('OracleDB Unit Tests', () => {
     // require('oracledb') is shared by every test in the process, so a leftover
     // stub would hand later Oracle integration tests fake connections.
     it('leaves the shared oracledb driver unchanged', async () => {
+      const originalGetConnection = oracledb.getConnection;
       await acquireWith({ connectString: 'db.example.com/SERVICE' });
-      expect(Object.prototype.hasOwnProperty.call(oracledb, 'getConnection')).to
-        .be.false;
+      expect(oracledb.getConnection).to.equal(originalGetConnection);
     });
   });
 });

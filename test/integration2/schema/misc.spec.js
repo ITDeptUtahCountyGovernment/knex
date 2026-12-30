@@ -13,6 +13,7 @@ const {
   isMssql,
   isCockroachDB,
   isPostgreSQL,
+  isPgNative,
   isBetterSQLite3,
 } = require('../../util/db-helpers');
 const { getAllDbs, getKnexForDb } = require('../util/knex-instance-provider');
@@ -1618,6 +1619,60 @@ describe('Schema (misc)', () => {
             t.dropUnique(['column_a', 'column_b']);
           }));
 
+        describe('except mysql and oracle', () => {
+          it('allows dropping a unique index if exists', async function () {
+            if (isOracle(knex) || isMysql(knex)) {
+              return this.skip();
+            }
+            await knex.schema.table('composite_key_test', (t) => {
+              t.dropUniqueIfExists(['column_a', 'column_b']);
+            });
+          });
+
+          it("allows dropping a unique index if exists, when it doesn't exist", async function () {
+            if (isOracle(knex) || isMysql(knex)) {
+              return this.skip();
+            }
+            await knex.schema.table('composite_key_test', (t) => {
+              t.dropUniqueIfExists('foo');
+            });
+          });
+        });
+
+        describe('postgres, pgnative, cockroachdb', () => {
+          it('allows dropping a foreign key if exists', async function () {
+            if (
+              !(isPostgreSQL(knex) || isPgNative(knex) || isCockroachDB(knex))
+            ) {
+              return this.skip();
+            }
+            await knex.schema
+              .dropTableIfExists('dfie_child')
+              .dropTableIfExists('dfie_parent')
+              .createTable('dfie_parent', (t) => {
+                t.increments('id').primary();
+              })
+              .createTable('dfie_child', (t) => {
+                t.increments('id').primary();
+                t.integer('parent_id')
+                  .unsigned()
+                  .references('id')
+                  .inTable('dfie_parent');
+              });
+
+            await knex.schema.table('dfie_child', (t) => {
+              t.dropForeignIfExists('parent_id');
+            });
+            await knex.schema.table('dfie_child', (t) => {
+              t.dropForeignIfExists('parent_id');
+            });
+
+            await knex.schema
+              .dropTableIfExists('dfie_child')
+              .dropTableIfExists('dfie_parent');
+          });
+        });
+
         it('allows dropping a index', () =>
           knex.schema.table('test_table_one', (t) => {
             t.dropIndex('first_name');
@@ -1654,6 +1709,43 @@ describe('Schema (misc)', () => {
               .where({
                 relname: 'phone_idx_2',
                 indisvalid: true,
+              })
+              .whereNotNull('indpred');
+            expect(results).to.not.be.empty;
+          });
+        });
+
+        describe('supports partial unique indexes - postgres, sqlite, and mssql', function () {
+          it('allows creating a unique index with predicate', async function () {
+            if (!(isPostgreSQL(knex) || isMssql(knex) || isSQLite(knex))) {
+              return this.skip();
+            }
+
+            await knex.schema.table('test_table_one', function (t) {
+              t.unique('email', {
+                indexName: 'email_idx',
+                predicate: knex.whereNotNull('email'),
+              });
+            });
+          });
+
+          it('actually stores the predicate in the Postgres server', async function () {
+            if (!isPostgreSQL(knex)) {
+              return this.skip();
+            }
+            await knex.schema.table('test_table_one', function (t) {
+              t.unique('email', {
+                indexName: 'email_idx_2',
+                predicate: knex.whereNotNull('email'),
+              });
+            });
+            const results = await knex
+              .from('pg_class')
+              .innerJoin('pg_index', 'pg_index.indexrelid', 'pg_class.oid')
+              .where({
+                relname: 'email_idx_2',
+                indisvalid: true,
+                indisunique: true,
               })
               .whereNotNull('indpred');
             expect(results).to.not.be.empty;

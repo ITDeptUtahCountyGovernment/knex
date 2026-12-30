@@ -716,6 +716,7 @@ module.exports = function (knex) {
       const mysqlKillConnection = async (connection) =>
         knex.raw('KILL ?', [connection.threadId]);
       const killConnectionMap = {
+        [drivers.MariaDB]: mysqlKillConnection,
         [drivers.MySQL]: mysqlKillConnection,
         [drivers.MySQL2]: mysqlKillConnection,
         [drivers.PostgreSQL]: async (connection) =>
@@ -808,6 +809,28 @@ module.exports = function (knex) {
         // even after concluding.  This is because the underlying implementation
         // might have opened another connection by mistake, but never actually
         // closed it. (Ex: this was the case for OracleDB before fixing #3721)
+      });
+    });
+
+    it('exposes the parent transaction', async () => {
+      await knex.transaction(async (trx1) => {
+        expect(trx1.parentTransaction).to.equal(undefined);
+
+        await trx1.transaction(async (trx2) => {
+          expect(trx2.parentTransaction).to.equal(trx1);
+        });
+
+        await trx1.transaction(async (trx2) => {
+          expect(trx2.parentTransaction).to.equal(trx1);
+
+          await trx2.transaction(async (trx3) => {
+            expect(trx3.parentTransaction).to.equal(trx2);
+          });
+
+          await trx2.transaction(async (trx3) => {
+            expect(trx3.parentTransaction).to.equal(trx2);
+          });
+        });
       });
     });
   });
